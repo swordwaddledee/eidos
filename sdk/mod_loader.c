@@ -148,6 +148,7 @@
 #include "mod_web.h"
 #include "mod_popup.h"
 #include "mod_wasm.h"
+#include "mod_lua.h"
 #include "overlay_image.h"
 #include "vfs.h"
 
@@ -321,7 +322,8 @@ typedef struct BwModLoaderMod {
     char          root[BW_MOD_LOADER_PATH_MAX];   /* the mod's folder (v6: its memory layer) */
     void         *manifest;   /* the manifest record (the loader keeps it) */
     void         *library;     /* the handle: HMODULE or a dlopen handle */
-    void         *wasm;        /* or the wasm module's handle (sdk/mod_wasm.h) */
+    void         *wasm;        /* WebAssembly module handle */
+    void         *lua;         /* Lua script handle (sdk/mod_lua.h) */
     BwModStartFn  start;
     BwModStopFn   stop;
     void         *state;       /* the state the start returned */
@@ -1161,8 +1163,8 @@ static int loader_load(u32 index)
         snprintf(m->path, sizeof(m->path), "%s", code);
     }
 
-    /* 2. open the library, or the wasm module: the file's first bytes tell
-     *    them apart (docs/mod-code-wasm.md). */
+    /* 2. Choose a code backend: wasm magic, then the .lua extension, else
+     *    the native developer backend. */
     if (bw_mod_wasm_is_module(m->path)) {
         char why[256];
 
@@ -1172,22 +1174,32 @@ static int loader_load(u32 index)
             return 0;
         }
         library = NULL;
+    } else if (bw_mod_lua_is_script(m->path)) {
+        char why[256];
+
+        m->lua = bw_mod_lua_open(m->path, m->name, why, sizeof(why));
+        if (m->lua == NULL) {
+            fprintf(stderr, "eidos: mod %s: %s\n", m->name, why);
+            return 0;
+        }
+        library = NULL;
     } else {
         library = library_open(m->path);
     }
-    if (m->wasm == NULL && library == NULL) {
-        fprintf(stderr, "eidos: mod %s: the library %s could not be opened\n",
+    if (m->wasm == NULL && m->lua == NULL && library == NULL) {
+        fprintf(stderr, "eidos: mod %s: the code file %s could not be opened\n",
                 m->name, m->path);
         return 0;
     }
 
-    /* 3. the entry points. */
+    /* 3. Native libraries alone export the C entry points. */
     m->library = library;
-    if (m->wasm == NULL) {
+    if (m->wasm == NULL && m->lua == NULL) {
         m->start = (BwModStartFn)library_symbol(library, "eidos_mod_start");
         m->stop = (BwModStopFn)library_symbol(library, "eidos_mod_stop");
     }
-    if (m->wasm == NULL && (m->start == NULL || m->stop == NULL)) {
+    if (m->wasm == NULL && m->lua == NULL &&
+        (m->start == NULL || m->stop == NULL)) {
         fprintf(stderr,
                 "eidos: mod %s: the library exports no %s, so the mod is not "
                 "loaded\n", m->name,
@@ -1333,8 +1345,13 @@ static int loader_load(u32 index)
         u32 saved_api;
 
         loader_enter_mod(m, &saved_ns, &saved_api);
-        rc = m->wasm != NULL ? bw_mod_wasm_start(m->wasm, &m->host, &m->state)
-                             : m->start(&m->host, &m->state);
+        if (m->wasm != NULL) {
+            rc = bw_mod_wasm_start(m->wasm, &m->host, &m->state);
+        } else if (m->lua != NULL) {
+            rc = bw_mod_lua_start(m->lua, &m->host, &m->state);
+        } else {
+            rc = m->start(&m->host, &m->state);
+        }
         loader_leave_mod(saved_ns, saved_api);
     }
     if (rc != 0) {
@@ -1349,6 +1366,10 @@ static int loader_load(u32 index)
             bw_mod_net_remove_for(m->ns);
             bw_mod_wasm_close(m->wasm);
             m->wasm = NULL;
+        } else if (m->lua != NULL) {
+            bw_mod_frame_remove_for(m->ns);
+            bw_mod_lua_close(m->lua);
+            m->lua = NULL;
         } else {
             library_close(library);
         }
@@ -1443,6 +1464,8 @@ static void loader_stop(BwModLoaderMod *m)
         loader_enter_mod(m, &saved_ns, &saved_api);
         if (m->wasm != NULL) {
             bw_mod_wasm_stop(m->wasm);
+        } else if (m->lua != NULL) {
+            bw_mod_lua_stop(m->lua);
         } else if (m->stop != NULL) {
             m->stop(m->state);
         }
@@ -1460,6 +1483,10 @@ static void loader_stop(BwModLoaderMod *m)
     if (m->wasm != NULL) {
         bw_mod_wasm_close(m->wasm);
         m->wasm = NULL;
+    }
+    if (m->lua != NULL) {
+        bw_mod_lua_close(m->lua);
+        m->lua = NULL;
     }
     m->start = NULL;
     m->stop = NULL;
