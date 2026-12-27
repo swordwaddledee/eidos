@@ -651,7 +651,7 @@ int bw_mod_lua_is_script(const char *path)
     const char *dot = path ? strrchr(path, '.') : NULL;
     return dot && !strcmp(dot, ".lua");
 }
-void *bw_mod_lua_open(const char *path, const char *label, char *err, size_t err_size)
+void *bw_mod_lua_open(const char *path, const char *root, const char *label, char *err, size_t err_size)
 {
     BwLuaMod *m;
     u32 slot;
@@ -762,9 +762,9 @@ int bw_mod_lua_is_script(const char *path)
     const char *dot = path ? strrchr(path, '.') : NULL;
     return dot && !strcmp(dot, ".lua");
 }
-void *bw_mod_lua_open(const char *path, const char *label, char *err, size_t err_size)
+void *bw_mod_lua_open(const char *path, const char *root, const char *label, char *err, size_t err_size)
 {
-    (void)path; (void)label;
+    (void)path; (void)root; (void)label;
     if (err && err_size) snprintf(err, err_size, "this build has no Lua runtime; run python tools/fetch_lua.py and configure again");
     return NULL;
 }
