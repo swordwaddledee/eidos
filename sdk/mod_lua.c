@@ -470,7 +470,6 @@ static int setup_state(BwLuaMod *m, lua_State **out, LuaHeap *heap,
     luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 1); lua_pop(L, 1);
     luaL_requiref(L, LUA_MATHLIBNAME, luaopen_math, 1); lua_pop(L, 1);
     luaL_requiref(L, LUA_UTF8LIBNAME, luaopen_utf8, 1); lua_pop(L, 1);
-    luaL_requiref(L, LUA_COLIBNAME, luaopen_coroutine, 1); lua_pop(L, 1);
 
     lua_pushnil(L); lua_setglobal(L, "dofile");
     lua_pushnil(L); lua_setglobal(L, "loadfile");
@@ -481,6 +480,12 @@ static int setup_state(BwLuaMod *m, lua_State **out, LuaHeap *heap,
     lua_pushnil(L); lua_setglobal(L, "os");
     lua_pushnil(L); lua_setglobal(L, "debug");
     lua_pushnil(L); lua_setglobal(L, "package");
+
+    /* Lua's built-in PRNG is not tied to Eidos' deterministic mod RNG. */
+    lua_getglobal(L, "math");
+    add_function(L, m, "random", l_random);
+    add_function(L, m, "randomseed", l_random_seed);
+    lua_pop(L, 1);
 
     lua_pushlightuserdata(L, m); lua_setfield(L, LUA_REGISTRYINDEX, LUA_MOD_KEY);
     lua_newtable(L); lua_setfield(L, LUA_REGISTRYINDEX, LUA_HANDLERS_KEY);
@@ -518,6 +523,90 @@ static int setup_state(BwLuaMod *m, lua_State **out, LuaHeap *heap,
         lua_close(L); return -1;
     }
     *out = L; return 0;
+}
+
+static void push_event(lua_State *L, const BwEvent *event)
+{
+    lua_newtable(L);
+    set_int(L, "kind", event->kind);
+    set_int(L, "size", event->size);
+    lua_pushstring(L, event_name(event->kind));
+    lua_setfield(L, -2, "name");
+    switch (event->kind) {
+    case BW_EVENT_NPC_TALK:
+        if (event->size >= sizeof(BwNpcTalk)) {
+            const BwNpcTalk *e = (const BwNpcTalk *)event;
+            set_int(L, "zone", e->zone);
+            set_int(L, "object_id", e->object_id);
+            set_int(L, "script_id", e->script_id);
+        }
+        break;
+    case BW_EVENT_ROUTE_CHANGE:
+        if (event->size >= sizeof(BwRouteChange)) {
+            const BwRouteChange *e = (const BwRouteChange *)event;
+            set_int(L, "zone", e->zone);
+            set_int(L, "prev_zone", e->prev_zone);
+            set_int(L, "season", e->season);
+            set_int(L, "how", e->how);
+        }
+        break;
+    case BW_EVENT_PLAYER_STEP:
+        if (event->size >= sizeof(BwPlayerStep)) {
+            const BwPlayerStep *e = (const BwPlayerStep *)event;
+            set_int(L, "zone", e->zone);
+            set_int(L, "x", e->x);
+            set_int(L, "y", e->y);
+            set_int(L, "z", e->z);
+            set_int(L, "dir", e->dir);
+            set_int(L, "mode", e->mode);
+        }
+        break;
+    case BW_EVENT_TRAINER_SPOTTED:
+        if (event->size >= sizeof(BwTrainerSpotted)) {
+            const BwTrainerSpotted *e = (const BwTrainerSpotted *)event;
+            set_int(L, "trainer_id", e->trainer_id);
+            set_int(L, "partner_id", e->partner_id);
+            set_int(L, "distance", e->distance);
+        }
+        break;
+    case BW_EVENT_ENCOUNTER_TRAINER:
+        if (event->size >= sizeof(BwEncounterTrainer)) {
+            const BwEncounterTrainer *e = (const BwEncounterTrainer *)event;
+            set_int(L, "trainer_id", e->trainer_id);
+            set_int(L, "partner_id", e->partner_id);
+            set_int(L, "format", e->format);
+        }
+        break;
+    case BW_EVENT_BATTLE_START:
+        if (event->size >= sizeof(BwBattleStart)) {
+            const BwBattleStart *e = (const BwBattleStart *)event;
+            set_bool(L, "wild", e->wild);
+            set_int(L, "format", e->format);
+            set_int(L, "trainer_id", e->trainer_id[0]);
+            set_int(L, "partner_id", e->trainer_id[1]);
+            set_int(L, "level_adjust", e->level_adjust);
+        }
+        break;
+    case BW_EVENT_BATTLE_END:
+        if (event->size >= sizeof(BwBattleEnd)) {
+            const BwBattleEnd *e = (const BwBattleEnd *)event;
+            set_int(L, "outcome", e->outcome);
+            set_bool(L, "wild", e->wild);
+            set_int(L, "trainer_id", e->trainer_id[0]);
+            set_int(L, "partner_id", e->trainer_id[1]);
+            set_int(L, "turns", e->turns);
+        }
+        break;
+    case BW_EVENT_SCRIPT_DONE:
+        if (event->size >= sizeof(BwScriptDone)) {
+            const BwScriptDone *e = (const BwScriptDone *)event;
+            set_int(L, "ticket", e->ticket);
+            set_int(L, "script_id", e->script_id);
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 static int lua_event_handler(void *state, BwEvent *event)
@@ -645,6 +734,11 @@ void bw_mod_lua_tick_all(void)
         if (!setup_state(m, &next, m->next_heap, err, sizeof(err))) {
             lua_State *old = m->state;
             LuaHeap *old_heap = m->active_heap;
+            /* A successfully initialized replacement may release old
+             * presentation resources before the old VM is discarded. */
+            lua_getglobal(old, "on_stop");
+            if (lua_isfunction(old, -1)) (void)lua_call(m, old, 0, 0);
+            else lua_pop(old, 1);
             m->state = next;
             lua_close(old);
             m->active_heap = m->next_heap; m->next_heap = old_heap;
