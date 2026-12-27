@@ -61,6 +61,7 @@
 
 #include "types.h"
 #include "mod_frame.h"
+#include "mod_lua.h"
 #include "mod_net.h"
 
 /* ------------------------------------------------------------------ */
@@ -224,8 +225,12 @@ void bw_mod_frame_on_frame(BwFrameHandler fn)
  */
 void bw_mod_frame_tick(void)
 {
-    u32 count = g_handler_count;
+    u32 count;
     u32 i;
+
+    /* Apply Lua edits only at a game-thread frame boundary. */
+    bw_mod_lua_tick_all();
+    count = g_handler_count;
 
     for (i = 0; i < count; i++) {
         const char *saved = NULL;
