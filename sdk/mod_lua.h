@@ -11,7 +11,7 @@ extern "C" {
 #endif
 int bw_mod_lua_available(void);
 int bw_mod_lua_is_script(const char *path);
-void *bw_mod_lua_open(const char *path, const char *label, char *err, size_t err_size);
+void *bw_mod_lua_open(const char *path, const char *root, const char *label, char *err, size_t err_size);
 int bw_mod_lua_start(void *lua, const BwModHost *host, void **state);
 void bw_mod_lua_stop(void *lua);
 void bw_mod_lua_close(void *lua);
